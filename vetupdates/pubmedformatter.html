@@ -191,7 +191,15 @@ async function generate() {
         pmcids.push(ar.aid.pmcid);
       }
     }
-    const known = new Set(await getIdsRequest(kSiteId, pmids, pmcids));
+    if (pmids.length == 0 && pmcids.length == 0) return results;
+    let known;
+    try {
+      known = new Set(await getIdsRequest(kSiteId, pmids, pmcids));
+    } catch (err) {
+      console.error('Failed to check reused IDs:', err);
+      addError(`Failed to check reused IDs: ${err}`);
+      return results;
+    }
     for (const ar of results) {
       if (ar.aid == null) continue;
       if (known.has(parseInt(ar.aid.pmid)) ||
@@ -204,83 +212,88 @@ async function generate() {
 
   domWrap.classList.add('loading');
   domLoad.classList.add('loading');
-  emptyDiv(domFormatted);
-  domTags.value = '';
+  try {
+    emptyDiv(domFormatted);
+    domTags.value = '';
 
-  fillStateFromDom();
-  state.errorText = '';
-  saveState();
+    fillStateFromDom();
+    state.errorText = '';
+    saveState();
 
-  const results = await checkUsed(await Promise.all(state.ids.map(getArticle)));
-  domWrap.classList.remove('loading');
-  domLoad.classList.remove('loading');
+    const results = await checkUsed(
+        await Promise.all(state.ids.map(getArticle)));
 
-  for (const ar of results) {
-    if (ar.err != null) {
-      const msg = (ar.err == 'No matches' || ar.err == 'Multiple matches') ?
-          ar.err :
-          'Invalid ID';
-      addError(`${msg}: ${ar.id}`);
-      console.error(ar.id, ar.err);
-    } else if (ar.seen) {
-      addError(`Reused ID: ${ar.id}`);
-    }
-  }
-
-  const articlesByJournal = new Map();
-  for (const ai of results.map(ar => ar.article).concat(state.synths)) {
-    if (ai == null || ai.err != null) continue;
-    const journal = ai.journal;
-    if (!articlesByJournal.has(journal)) {
-      articlesByJournal.set(journal, []);
-    }
-    articlesByJournal.get(journal).push(ai);
-  }
-
-  state.ids = [];
-  state.synths = [];
-  for (const [journal, articles] of articlesByJournal) {
-    const ul = newElement('ul', domFormatted);
-    for (const ai of articles) {
-      if (ai.id != null) {
-        state.ids.push(ai.id);
-      } else {
-        state.synths.push(ai);
+    for (const ar of results) {
+      if (ar.err != null) {
+        const msg = (ar.err == 'No matches' || ar.err == 'Multiple matches') ?
+            ar.err :
+            'Invalid ID';
+        addError(`${msg}: ${ar.id}`);
+        console.error(ar.id, ar.err);
+      } else if (ar.seen) {
+        addError(`Reused ID: ${ar.id}`);
       }
-      const aid = ai.aid;
-      const authors = ai.authors;
-      if (aid != null) {
-        domTags.value += `<li><pub-med ${
-                aid.pmid != null ? `pmid="${aid.pmid}"` : `pmcid="${aid.pmcid}"`
-            } tags=""></pub-med></li>\n`;
-      } else {
-        domTags.value += `<li>\n`;
-        domTags.value += `  <a href="${ai.url}" target="_blank">\n`;
-        domTags.value += `    <div class="pub-med-title">${ai.title}</div>\n`;
-        domTags.value += `    <div class="pub-med-authors">${authors}</div>\n`;
-        domTags.value += `    <div class="pub-med-journal"> - ${ai.journalAbbr}</div>\n`;
-        domTags.value += `    <div class="pub-med-date"> - ${ai.date}</div>\n`;
-        domTags.value += `  </a>\n`;
-        domTags.value += `</li>\n`;
+    }
+
+    const articlesByJournal = new Map();
+    for (const ai of results.map(ar => ar.article).concat(state.synths)) {
+      if (ai == null || ai.err != null) continue;
+      const journal = ai.journal;
+      if (!articlesByJournal.has(journal)) {
+        articlesByJournal.set(journal, []);
       }
-
-      const li = newElement('li', ul);
-      newDiv(li, ['title'], ai.title);
-      newDiv(li, ['authors'], authors);
-      const cite = newDiv(li, ['cite'], cleanText(ai.date, '. '));
-      newLink(cite, ['doi'], ai.url, maybePrefix(ai.doi, 'doi: '));
+      articlesByJournal.get(journal).push(ai);
     }
-  }
-  for (const ar of results) {
-    if (ar.err != null) {
-      state.ids.push(ar.id);
+
+    state.ids = [];
+    state.synths = [];
+    for (const [journal, articles] of articlesByJournal) {
+      const ul = newElement('ul', domFormatted);
+      for (const ai of articles) {
+        if (ai.id != null) {
+          state.ids.push(ai.id);
+        } else {
+          state.synths.push(ai);
+        }
+        const aid = ai.aid;
+        const authors = ai.authors;
+        if (aid != null) {
+          domTags.value += `<li><pub-med ${
+                  aid.pmid != null ? `pmid="${aid.pmid}"` : `pmcid="${aid.pmcid}"`
+              } tags=""></pub-med></li>\n`;
+        } else {
+          domTags.value += `<li>\n`;
+          domTags.value += `  <a href="${ai.url}" target="_blank">\n`;
+          domTags.value += `    <div class="pub-med-title">${ai.title}</div>\n`;
+          domTags.value += `    <div class="pub-med-authors">${authors}</div>\n`;
+          domTags.value += `    <div class="pub-med-journal"> - ${ai.journalAbbr}</div>\n`;
+          domTags.value += `    <div class="pub-med-date"> - ${ai.date}</div>\n`;
+          domTags.value += `  </a>\n`;
+          domTags.value += `</li>\n`;
+        }
+
+        const li = newElement('li', ul);
+        newDiv(li, ['title'], ai.title);
+        newDiv(li, ['authors'], authors);
+        const cite = newDiv(li, ['cite'], cleanText(ai.date, '. '));
+        newLink(cite, ['doi'], ai.url, maybePrefix(ai.doi, 'doi: '));
+      }
     }
+
+    for (const ar of results) {
+      if (ar.err != null) {
+        state.ids.push(ar.id);
+      }
+    }
+
+    saveState();
+    fillDomFromState();
+
+    selectElement('formatted');
+  } finally {
+    domWrap.classList.remove('loading');
+    domLoad.classList.remove('loading');
   }
-
-  saveState();
-  fillDomFromState();
-
-  selectElement('formatted');
 }
 
 function selectElement(id) {
@@ -335,11 +348,15 @@ let siteMajorTags = null;
 let siteMinorTags = null;
 async function loadKnownTags() {
   siteMajorTags ??= getMajorTags(kSiteId);
-  siteMinorTags ??= await (async () => {
-    const [journals, tags] = await metadataRequest(kSiteId);
-    tags.sort();
-    return tags.filter((tag) => !siteMajorTags.has(tag));
-  })();
+  try {
+    siteMinorTags ??= await (async () => {
+      const [journals, tags] = await metadataRequest(kSiteId);
+      tags.sort();
+      return tags.filter((tag) => !siteMajorTags.has(tag));
+    })();
+  } catch (e) {
+    console.error('Failed to load known tags:', e);
+  }
   reflowTags();
 }
 
@@ -367,11 +384,19 @@ function reflowTagColumns(nodeId, tags, numCols, colWidth) {
 }
 
 function reflowTags() {
-  const rect = document.getElementById('major_tags').getBoundingClientRect();
-  const numCols = Math.floor(rect.width / 250);
+  if (siteMajorTags == null && siteMinorTags == null) return;
+  const majorNode = document.getElementById('major_tags');
+  if (majorNode == null) return;
+  const rect = majorNode.getBoundingClientRect();
+  const numCols = Math.max(1, Math.floor(rect.width / 250));
   const colWidth = Math.floor(rect.width / numCols);
-  reflowTagColumns('major_tags', Array.from(siteMajorTags), numCols, colWidth);
-  reflowTagColumns('minor_tags', siteMinorTags, numCols, colWidth);
+  if (siteMajorTags != null) {
+    reflowTagColumns(
+        'major_tags', Array.from(siteMajorTags), numCols, colWidth);
+  }
+  if (siteMinorTags != null) {
+    reflowTagColumns('minor_tags', siteMinorTags, numCols, colWidth);
+  }
 }
 
 function copyText(text) {

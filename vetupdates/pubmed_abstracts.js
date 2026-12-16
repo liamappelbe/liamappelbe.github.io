@@ -259,7 +259,7 @@ async function asyncRequest(url) {
             // sure if that's still true, since there's no way to verify that
             // without waiting for another DDoS. So instead I've changed it to
             // bail if there are 2 400 errors in a row.
-            console.log(erroCode, error400Count);
+            console.log(errorCode, error400Count);
             if (errorCode == 400) {
               ++error400Count;
               if (error400Count >= 2) {
@@ -828,6 +828,7 @@ function asyncPubMedGetArticleFromPmid(id) {
 const asyncPubMedGetArticleFromPmcid_Batcher =
     makeBatcher(kApis.efetchPmcid, pmcidXmlToArrayOfArticles);
 function asyncPubMedGetArticleFromPmcid(id) {
+  id = 'PMC' + maybeStripPrefix(id.toLowerCase(), 'pmc');
   return cacheAndBatch(asyncPubMedGetArticleFromPmcid_Batcher, id);
 }
 
