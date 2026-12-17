@@ -455,11 +455,21 @@ window.addEventListener('load', () => {
 
 if (typeof (module) != 'undefined') {
   module.exports = {
+    apiForSite,
+    encodeIdQuery,
+    encodeTextQuery,
+    encodeDateQuery,
+    cleanMetadata,
+    cleanTitle,
+    removeThe,
+    cleanAlphanum,
+    fixCase,
+    isMajorTag,
+    getMajorTags,
     metadataRequest,
     advancedSearchRequest,
     searchRequest,
     getIdsRequest,
-    getMajorTags,
   };
 }
 })();

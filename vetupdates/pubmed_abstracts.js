@@ -54,7 +54,6 @@ class Cache {
         break;
       } catch (e) {
         this.clean(true);
-        break;
       }
     }
     return val;
@@ -86,6 +85,7 @@ class Cache {
   }
 
   clean(evictOldest) {
+    if (this.storage == null) return;
     // 1) Evict any keys we own for older versions of the system.
     // 2) Evict any keys we own that are older than a week.
     // 3) If evictOldest, and 1 & 2 did nothing, evict the oldest key we own.

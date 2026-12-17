@@ -474,9 +474,12 @@ window.addEventListener('load', init);
 // Tests
 // =============================================================================
 
-console.log(module);
+console.log(pubmedExports, searchExports);
 const {
   kLink,
+  Cache,
+  Xml,
+  RequestBatcher,
   escapeString,
   unescapeString,
   cleanAlphanum,
@@ -495,7 +498,25 @@ const {
   asyncPubMedConvertId,
   asyncGetFilledArticleId,
   asyncPubMedSearchTitle,
-} = module.exports;
+} = pubmedExports;
+
+const {
+  apiForSite,
+  encodeIdQuery,
+  encodeTextQuery,
+  encodeDateQuery,
+  cleanMetadata,
+  cleanTitle,
+  removeThe,
+  cleanAlphanum: searchCleanAlphanum,
+  fixCase: searchFixCase,
+  isMajorTag,
+  getMajorTags,
+  metadataRequest,
+  getIdsRequest,
+  searchRequest,
+  advancedSearchRequest,
+} = searchExports;
 
 const stringEscapingTest = () => {
   // Basics.
@@ -716,6 +737,304 @@ const cleanJournalNameTest = () => {
   test(cleanJournalName('Journal of Foo (London, England)'), 'Journal Of Foo');
   test(cleanJournalName(''), '');
   test(cleanJournalName(null), '');
+};
+
+const cacheTest = async () => {
+  class FakeStorage {
+    constructor(maxEntries = Infinity) {
+      this.map = new Map();
+      this.maxEntries = maxEntries;
+      this.setFailures = 0;
+    }
+    get length() { return this.map.size; }
+    key(i) { return Array.from(this.map.keys())[i] ?? null; }
+    getItem(k) { return this.map.has(k) ? this.map.get(k) : null; }
+    setItem(k, v) {
+      if (!this.map.has(k) && this.map.size >= this.maxEntries) {
+        this.setFailures += 1;
+        throw new Error('QuotaExceededError');
+      }
+      this.map.set(k, String(v));
+    }
+    removeItem(k) { this.map.delete(k); }
+  }
+
+  // Null storage passthrough.
+  let nullCalls = 0;
+  const nullCache = new Cache(null, 'NULL', 1);
+  test(await nullCache.lookup('k', async () => `v${++nullCalls}`), 'v1');
+  test(await nullCache.lookup('k', async () => `v${++nullCalls}`), 'v2');
+  test(nullCalls, 2);
+
+  // Hit/miss and TTL staleness boundary.
+  const store = new FakeStorage();
+  const c = new Cache(store, 'TEST', 2);
+  let now = 1000000;
+  c.nowSec = () => now;
+  let calls = 0;
+  test(await c.lookup('a', async () => `val_${++calls}`), 'val_1');
+  test(calls, 1);
+  test(await c.lookup('a', async () => `val_${++calls}`), 'val_1');
+  test(calls, 1);
+
+  const kWeekSec = 60 * 60 * 24 * 7;
+  now += kWeekSec - 1;
+  test(await c.lookup('a', async () => `val_${++calls}`), 'val_1');
+  test(calls, 1);
+  now += 1;
+  test(await c.lookup('a', async () => `val_${++calls}`), 'val_2');
+  test(calls, 2);
+  test(await c.lookup('a', async () => `val_${++calls}`), 'val_2');
+  test(calls, 2);
+
+  // clean() eviction priority: other namespaces untouched, older version
+  // evicted first, stale entries evicted, evictOldest fallback evicts oldest.
+  const cleanStore = new FakeStorage();
+  cleanStore.setItem('OTHERv1_keep', '100_other');
+  cleanStore.setItem('unrelated', 'raw');
+  cleanStore.setItem('NSv1_oldver', '1000000_old');
+  cleanStore.setItem('NSv2_stale', '100000_stale');
+  cleanStore.setItem('NSv2_oldest', '999900_oldest');
+  cleanStore.setItem('NSv2_newer', '999999_newer');
+  const cleanCache = new Cache(cleanStore, 'NS', 2);
+  cleanCache.nowSec = () => 1000000;
+  // Constructor ran clean(false) with real Date.now(); re-seed to test
+  // controlled clock deterministically.
+  cleanStore.map.clear();
+  cleanStore.setItem('OTHERv1_keep', '100_other');
+  cleanStore.setItem('unrelated', 'raw');
+  cleanStore.setItem('NSv1_oldver', '1000000_old');
+  cleanStore.setItem('NSv2_stale', `${1000000 - kWeekSec}_stale`);
+  cleanStore.setItem('NSv2_oldest', '999900_oldest');
+  cleanStore.setItem('NSv2_newer', '999999_newer');
+  cleanCache.clean(true);
+  test(cleanStore.getItem('NSv1_oldver'), null, 'old version evicted');
+  test(cleanStore.getItem('NSv2_stale'), null, 'stale entry evicted');
+  test(cleanStore.getItem('NSv2_oldest'), '999900_oldest',
+       'fresh oldest kept when older/stale evicted');
+  test(cleanStore.getItem('NSv2_newer'), '999999_newer', 'fresh newer kept');
+  test(cleanStore.getItem('OTHERv1_keep'), '100_other', 'other ns untouched');
+  test(cleanStore.getItem('unrelated'), 'raw', 'unrelated key untouched');
+
+  // Now all owned keys are fresh and current version: clean(false) keeps all,
+  // clean(true) evicts only the oldest owned key.
+  cleanCache.clean(false);
+  test(cleanStore.getItem('NSv2_oldest'), '999900_oldest');
+  cleanCache.clean(true);
+  test(cleanStore.getItem('NSv2_oldest'), null, 'oldest evicted on fallback');
+  test(cleanStore.getItem('NSv2_newer'), '999999_newer', 'newer retained');
+  test(cleanStore.getItem('OTHERv1_keep'), '100_other', 'other ns untouched');
+
+  // Quota-exceeded setItem retry path.
+  const quotaStore = new FakeStorage(2);
+  const quotaCache = new Cache(quotaStore, 'Q', 1);
+  let qNow = 500000;
+  quotaCache.nowSec = () => qNow;
+  test(await quotaCache.lookup('k1', async () => 'v1'), 'v1');
+  qNow += 10;
+  test(await quotaCache.lookup('k2', async () => 'v2'), 'v2');
+  qNow += 10;
+  test(quotaStore.length, 2);
+  test(await quotaCache.lookup('k3', async () => 'v3'), 'v3');
+  test(quotaStore.setFailures, 1, 'first setItem hit quota');
+  test(quotaStore.getItem('Qv1_k1'), null, 'oldest evicted to make room');
+  test(quotaStore.getItem('Qv1_k2') != null, true, 'newer entry kept');
+  test(quotaStore.getItem('Qv1_k3'), `${qNow}_v3`, 'retry stored new entry');
+};
+
+const requestBatcherTest = async () => {
+  // Debounce batching: multiple concurrent gets coalesce into 1 batch.
+  const batches1 = [];
+  const batcher1 = new RequestBatcher(
+      async ids => {
+        batches1.push(ids);
+        return ids.map(id => [id, `res_${id}`]);
+      },
+      resp => new Map(resp));
+  const r1 = await Promise.all([
+    batcher1.get('a'),
+    batcher1.get('b'),
+    batcher1.get('c'),
+  ]);
+  test(batches1.length, 1);
+  test(JSON.stringify(batches1[0]), JSON.stringify(['a', 'b', 'c']));
+  test(JSON.stringify(r1), JSON.stringify(['res_a', 'res_b', 'res_c']));
+
+  // Immediate chunking at kBatchLimit (30): 35 IDs -> batches of 30 and 5.
+  const batches2 = [];
+  const batcher2 = new RequestBatcher(
+      async ids => {
+        batches2.push(ids);
+        return ids.map(id => [id, `v_${id}`]);
+      },
+      resp => new Map(resp));
+  const ids35 = Array.from({length: 35}, (_, i) => `id${i}`);
+  const r2 = await Promise.all(ids35.map(id => batcher2.get(id)));
+  test(batches2.length, 2);
+  test(batches2[0].length, 30);
+  test(batches2[1].length, 5);
+  test(r2.length, 35);
+  test(r2[0], 'v_id0');
+  test(r2[34], 'v_id34');
+
+  // Duplicate IDs in the same batch both resolve to the same value.
+  const batches3 = [];
+  const batcher3 = new RequestBatcher(
+      async ids => {
+        batches3.push(ids);
+        return [['dup', 'shared'], ['other', 'val']];
+      },
+      resp => new Map(resp));
+  const r3 = await Promise.all([
+    batcher3.get('dup'),
+    batcher3.get('dup'),
+    batcher3.get('other'),
+  ]);
+  test(batches3.length, 1);
+  test(JSON.stringify(r3), JSON.stringify(['shared', 'shared', 'val']));
+
+  // Partial results: missing ID rejects with 'No result'.
+  const batcher4 = new RequestBatcher(
+      async ids => [['ok', 'present']],
+      resp => new Map(resp));
+  const r4 = await Promise.allSettled([
+    batcher4.get('ok'),
+    batcher4.get('missing'),
+  ]);
+  test(r4[0].status, 'fulfilled');
+  test(r4[0].value, 'present');
+  test(r4[1].status, 'rejected');
+  test(r4[1].reason, 'No result');
+
+  // Error propagation: batchRequest throws -> all queued callers reject.
+  const batcher5 = new RequestBatcher(
+      async () => { throw 'batch_boom'; },
+      resp => new Map(resp));
+  const r5 = await Promise.allSettled([
+    batcher5.get('x'),
+    batcher5.get('y'),
+  ]);
+  test(r5[0].status, 'rejected');
+  test(r5[0].reason, 'batch_boom');
+  test(r5[1].status, 'rejected');
+  test(r5[1].reason, 'batch_boom');
+};
+
+const xmlTest = () => {
+  test(Xml.parse(null), null);
+
+  const raw =
+      '<root id="r1">' +
+      '<item a="1" b="x">first</item>' +
+      '<item a="1" b="y">second</item>' +
+      '<item a="1" b="x">third</item>' +
+      '<other>alone</other>' +
+      '</root>';
+  const root = Xml.parse(raw);
+  test(root != null, true);
+  test(root.tag, 'root');
+  test(root.attr('id'), 'r1');
+  test(root.attr('missing'), null);
+
+  // one() and all().
+  test(root.all('item').length, 3);
+  test(root.all('none').length, 0);
+  test(root.one('item')?.text, 'first');
+  test(root.one('item', 0)?.text, 'first');
+  test(root.one('item', 1)?.text, 'second');
+  test(root.one('item', 2)?.text, 'third');
+  test(root.one('item', 3), null);
+  test(root.one('missing'), null);
+
+  // hasAllAttr(), oneWithAttr(), allWithAttr().
+  const firstItem = root.one('item', 0);
+  test(firstItem.hasAllAttr([['a', '1']]), true);
+  test(firstItem.hasAllAttr([['a', '1'], ['b', 'x']]), true);
+  test(firstItem.hasAllAttr([['a', '1'], ['b', 'y']]), false);
+
+  test(root.allWithAttr('item', [['a', '1']]).length, 3);
+  test(root.allWithAttr('item', [['a', '1'], ['b', 'x']]).length, 2);
+  test(root.allWithAttr('item', [['a', '2']]).length, 0);
+
+  test(root.oneWithAttr('item', [['a', '1'], ['b', 'x']])?.text, 'first');
+  test(root.oneWithAttr('item', [['a', '1'], ['b', 'x']], 1)?.text, 'third');
+  test(root.oneWithAttr('item', [['a', '1'], ['b', 'x']], 2), null);
+  test(root.oneWithAttr('item', [['b', 'y']])?.text, 'second');
+
+  // serialize() round-trip.
+  const roundTrip = Xml.parse(root.serialize());
+  test(roundTrip != null, true);
+  test(roundTrip.tag, 'root');
+  test(roundTrip.attr('id'), 'r1');
+  test(roundTrip.all('item').length, 3);
+  test(roundTrip.oneWithAttr('item', [['a', '1'], ['b', 'x']], 1)?.text,
+       'third');
+  test(roundTrip.one('other')?.text, 'alone');
+};
+
+const searchQueryEncodingTest = () => {
+  test(apiForSite('https://example.com/api', 'V'),
+       'https://example.com/api?s=V');
+  test(apiForSite('https://example.com/api', 'R', 'q=dog'),
+       'https://example.com/api?s=R&q=dog');
+
+  test(encodeIdQuery('p', []), '');
+  test(encodeIdQuery('p', ['123']), 'p=123');
+  test(encodeIdQuery('p', ['123', '456']), 'p=123%2C456');
+
+  test(encodeTextQuery('q', {value: ''}), '');
+  test(encodeTextQuery('q', {value: 'Canine, Sepsis! 2024'}),
+       'q=canine%2Csepsis%2C2024');
+
+  test(encodeDateQuery('d', {valueAsNumber: NaN}), '');
+  test(encodeDateQuery('d', {valueAsNumber: undefined}), '');
+  const tsMs = Date.UTC(2024, 0, 1);
+  test(encodeDateQuery('d', {valueAsNumber: tsMs}),
+       'd=' + Math.floor(tsMs / 1000).toString(36));
+};
+
+const searchMetadataCleaningTest = () => {
+  test(searchCleanAlphanum('  Hello, World! 123--456 '), 'hello world 123 456');
+  test(searchCleanAlphanum(''), '');
+  test(searchCleanAlphanum(null), '');
+
+  test(searchFixCase('hELLo'), 'Hello');
+  test(searchFixCase('a'), 'A');
+  test(searchFixCase(''), '');
+
+  test(cleanTitle('the journal of vet med'), 'The Journal Of Vet Med');
+  test(cleanTitle('SINGLE'), 'Single');
+
+  test(removeThe('The Veterinary Journal'), 'Veterinary Journal');
+  test(removeThe('the cat'), 'cat');
+  test(removeThe('THE DOG'), 'DOG');
+  test(removeThe('Therapy'), 'Therapy');
+
+  test(
+      JSON.stringify(cleanMetadata(
+          ['the zebra journal', 'alpha vet', 'The Beta Review'])),
+      JSON.stringify(['Alpha Vet', 'The Beta Review', 'The Zebra Journal']));
+};
+
+const searchMajorTagsTest = () => {
+  const vTags = getMajorTags('V');
+  const rTags = getMajorTags('R');
+  test(vTags instanceof Set, true);
+  test(rTags instanceof Set, true);
+  test(vTags.size > 0, true);
+  test(rTags.size > 0, true);
+  test(vTags.has('cardiovascular'), true);
+  test(vTags.has('sepsis sirs mods'), true);
+  test(rTags.has('ultrasound'), true);
+  test(rTags.has('mri'), true);
+  test(rTags.has('sepsis sirs mods'), false);
+
+  test(isMajorTag('V', 'Cardiovascular'), true);
+  test(isMajorTag('V', '  CPR  '), true);
+  test(isMajorTag('V', 'some minor subtopic'), false);
+  test(isMajorTag('R', 'MRI'), true);
+  test(isMajorTag('R', '  Ultrasound '), true);
+  test(isMajorTag('R', 'cpr'), false);
 };
 
 const allArticleIds = [
@@ -1100,6 +1419,34 @@ const recentArticlesTest = async () => {
   log(`Tested ${tested} recent articles.`);
 };
 
+const vetupdatesSearchApiTest = async () => {
+  const meta = await metadataRequest('V');
+  test(Array.isArray(meta), true, 'metadataRequest returns array');
+  test(meta.length, 2, 'metadataRequest returns [journals, tags]');
+  const [journals, tags] = meta;
+  test(Array.isArray(journals) && journals.length > 0, true,
+       'journals non-empty');
+  test(Array.isArray(tags) && tags.length > 0, true, 'tags non-empty');
+
+  const searchRes =
+      await searchRequest('V', encodeTextQuery('q', {value: 'sepsis'}));
+  test(Array.isArray(searchRes), true, 'searchRequest returns array');
+  test(searchRes.length > 0, true, 'searchRequest returns results');
+
+  const advRes = await advancedSearchRequest(
+      'V', [encodeTextQuery('t', {value: 'sepsis'})]);
+  test(Array.isArray(advRes), true, 'advancedSearchRequest returns array');
+  test(advRes.length > 0, true, 'advancedSearchRequest returns results');
+
+  const knownPmid = String(searchRes[0]);
+  const idsRes = await getIdsRequest('V', [knownPmid, '999999999999'], []);
+  test(Array.isArray(idsRes), true, 'getIdsRequest returns array');
+  test(idsRes.map(String).includes(knownPmid), true,
+       'getIdsRequest includes known PMID');
+  test(idsRes.map(String).includes('999999999999'), false,
+       'getIdsRequest excludes nonexistent PMID');
+};
+
 const kIntegrationTests = [
   {name: 'idConversionTest', fn: idConversionTest},
   {name: 'titleSearchTest', fn: titleSearchTest},
@@ -1121,6 +1468,20 @@ const kSuiteDefs = [
       {name: 'esummaryJsonToArticleIdsTest', fn: esummaryJsonToArticleIdsTest},
       {name: 'cleanAlphanumTest', fn: cleanAlphanumTest},
       {name: 'cleanJournalNameTest', fn: cleanJournalNameTest},
+      {name: 'cacheTest', fn: cacheTest},
+      {name: 'requestBatcherTest', fn: requestBatcherTest},
+      {name: 'xmlTest', fn: xmlTest},
+    ],
+  },
+  {
+    id: 'unit-search',
+    title: 'Unit Tests (vetupdates_search.js)',
+    kind: 'unit',
+    clearCacheBefore: false,
+    tests: [
+      {name: 'searchQueryEncodingTest', fn: searchQueryEncodingTest},
+      {name: 'searchMetadataCleaningTest', fn: searchMetadataCleaningTest},
+      {name: 'searchMajorTagsTest', fn: searchMajorTagsTest},
     ],
   },
   {
@@ -1136,6 +1497,15 @@ const kSuiteDefs = [
     kind: 'integration',
     clearCacheBefore: false,
     tests: kIntegrationTests,
+  },
+  {
+    id: 'integration-search',
+    title: 'Integration Tests (vetupdates_search.js)',
+    kind: 'integration',
+    clearCacheBefore: false,
+    tests: [
+      {name: 'vetupdatesSearchApiTest', fn: vetupdatesSearchApiTest},
+    ],
   },
 ];
 
