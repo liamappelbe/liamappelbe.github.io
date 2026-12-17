@@ -468,7 +468,7 @@ function fixCase(text) {
 }
 
 function cleanJournalName(name) {
-  return cleanText(name?.split(':')[0]?.replaceAll(/\([^()]*\)/g, ''))
+  return cleanText(name?.replaceAll(/\([^()]*\)/g, '')?.split(':')[0])
       .split(' ')
       .map(fixCase)
       .join(' ');
@@ -532,14 +532,17 @@ function parsePMIDDate(date, includeDay = false, fallbackDate = '') {
 }
 
 function parsePMIDPubDates(article, pmd) {
+  const pubDateNode =
+      article?.one('Journal')?.one('JournalIssue')?.one('PubDate');
   let epubDate = parsePMIDDate(
-      article?.oneWithAttr('ArticleDate', [['DateType', 'Electronic']]) ??
-          pmd?.one('History')?.oneWithAttr(
-              'PubMedPubDate', [['PubStatus', 'entrez']]),
-      true);
-  let pubDate = parsePMIDDate(
-      article?.one('Journal')?.one('JournalIssue')?.one('PubDate'), true,
-      epubDate);
+      article?.oneWithAttr('ArticleDate', [['DateType', 'Electronic']]), true);
+  if (epubDate == '' && pubDateNode?.one('Day') == null) {
+    epubDate = parsePMIDDate(
+        pmd?.one('History')?.oneWithAttr(
+            'PubMedPubDate', [['PubStatus', 'entrez']]),
+        true);
+  }
+  let pubDate = parsePMIDDate(pubDateNode, true, epubDate);
   // console.log('OLD', epubDate, pubDate);
   if (pubDate == '') pubDate = epubDate;
   if (epubDate == '') epubDate = pubDate;

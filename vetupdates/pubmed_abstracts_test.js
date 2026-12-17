@@ -6,6 +6,7 @@ const {
   escapeString,
   unescapeString,
   cleanAlphanum,
+  cleanJournalName,
   Article,
   ArticleId,
   deserializeArticle,
@@ -276,12 +277,23 @@ const cleanAlphanumTest = () => {
   test(cleanAlphanum(null), '');
 };
 
+const cleanJournalNameTest = () => {
+  test(
+      cleanJournalName('Cerebral cortex (New York, N.Y. : 1991)'),
+      'Cerebral Cortex');
+  test(cleanJournalName('Journal of Foo: Bar'), 'Journal Of Foo');
+  test(cleanJournalName('Journal of Foo (London, England)'), 'Journal Of Foo');
+  test(cleanJournalName(''), '');
+  test(cleanJournalName(null), '');
+};
+
 const runUnitTests = async () => await group('unit', () => {
   stringEscapingTest();
   articleSerializationTest();
   identifyIdKindTest();
   esummaryJsonToArticleIdsTest();
   cleanAlphanumTest();
+  cleanJournalNameTest();
 });
 
 const allArticleIds = [
@@ -369,6 +381,9 @@ const allArticleIds = [
   new ArticleId('32851047', '7427442', '10.3389/fvets.2020.00487'),
   new ArticleId('30102417', '7166581', '10.1111/jsap.12911'),
   new ArticleId('29560359', '5845710', '10.3389/fvets.2018.00043'),
+  new ArticleId('43193000', '13873505', '10.1111/jne.70361'),
+  new ArticleId('43192104', '13873170', '10.2196/84687'),
+  new ArticleId('43189520', '13864873', '10.3389/fvets.2026.1931952'),
   new ArticleId('30071148', null, '10.1111/vec.12749'),
   new ArticleId('35066488', null, '10.2460/ajvr.21.02.0030'),
   new ArticleId('999999999999', null, null),
@@ -617,11 +632,58 @@ const preprintTest = async () => {
   log(`Tested ${tested} preprint articles.`);
 };
 
+const recentArticlesTest = async () => {
+  const year = new Date().getFullYear();
+  const fetchPmids = async y => {
+    const url =
+        `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi?db=pubmed` +
+        `&retmode=json&retmax=5` +
+        `&term=${y}[dp]+AND+pubmed+pmc[sb]&${kPubMedApiSuffix}`;
+    const resp = await fetch(url);
+    const data = await resp.json();
+    return data?.esearchresult?.idlist ?? [];
+  };
+  let pmids = await fetchPmids(year);
+  if (pmids.length == 0) pmids = await fetchPmids(year - 1);
+  test(pmids.length > 0, true, 'expected recent PMIDs');
+  let tested = 0;
+  for (const pmid of pmids) {
+    const aid = await asyncPubMedConvertId(pmid, kIdKind_PMID);
+    if (aid?.pmcid == null) continue;
+    const [artPmid, artPmcid] = await Promise.all([
+      asyncPubMedGetArticleFromPmid(aid.pmid),
+      asyncPubMedGetArticleFromPmcid(aid.pmcid),
+    ]);
+    test(artPmid != null, true, aid, 'pmid');
+    test(artPmcid != null, true, aid, 'pmcid');
+    if (artPmid == null || artPmcid == null) continue;
+    test(artPmid.doi, artPmcid.doi, aid, 'doi');
+    test(
+        cleanAlphanum(artPmid.title), cleanAlphanum(artPmcid.title), aid,
+        'title');
+    test(artPmid.authors != '', true, aid, 'pmid authors');
+    test(artPmcid.authors != '', true, aid, 'pmcid authors');
+    test(artPmid.journalAbbr != '', true, aid, 'pmid journalAbbr');
+    test(artPmcid.journalAbbr != '', true, aid, 'pmcid journalAbbr');
+    test(artPmid.pubDate != '', true, aid, 'pmid pubDate');
+    test(artPmcid.pubDate != '', true, aid, 'pmcid pubDate');
+    test(artPmid.epubDate != '', true, aid, 'pmid epubDate');
+    test(artPmcid.epubDate != '', true, aid, 'pmcid epubDate');
+    test(artPmid.isPreprint, artPmcid.isPreprint, aid, 'isPreprint');
+    test(Array.isArray(artPmid.abstract), true, aid, 'pmid abstract');
+    test(Array.isArray(artPmcid.abstract), true, aid, 'pmcid abstract');
+    tested += 1;
+  }
+  test(tested > 0, true, 'expected at least 1 recent article with PMCID');
+  log(`Tested ${tested} recent articles.`);
+};
+
 const runIntegrationTests = async () => await group('integration', async () => {
   await idConversionTest();
   await titleSearchTest();
   await articleParsingTest();
   await preprintTest();
+  await recentArticlesTest();
 });
 
 const wait = () => new Promise(resolve => window.setTimeout(resolve, 0));
