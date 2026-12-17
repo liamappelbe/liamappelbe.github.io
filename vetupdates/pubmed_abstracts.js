@@ -458,7 +458,11 @@ function cleanText(text, end = null, otherEnds = null) {
 
 function cleanAlphanum(text) {
   if (text == null) return '';
-  return text.toLowerCase().replaceAll(/[^a-z0-9]+/g, ' ').trim();
+  return text.normalize('NFD')
+      .replaceAll(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replaceAll(/[^a-z0-9]+/g, ' ')
+      .trim();
 }
 
 function fixCase(text) {
@@ -865,13 +869,20 @@ function asyncGetFilledArticleId(aid) {
 
 async function asyncPubMedSearchTitle(title) {
   const normTitle = cleanAlphanum(title);
-  if (normTitle == '') throw 'No matches';
+  const query = normTitle.split(' ')
+      .filter(w => w != 'and' && w != 'or' && w != 'not')
+      .join(' ');
+  if (query == '') throw 'No matches';
   const response = await asyncRequest(
       `${kBaseUrl}/${kApis.esearchTitle}&term=${
-          encodeURIComponent(normTitle)}&${kPubMedApiSuffix}`);
+          encodeURIComponent(query)}&${kPubMedApiSuffix}`);
   const xml = Xml.parse(response);
   const pmids = (xml?.one('IdList') ?? xml)?.all('Id')?.map(x => x.text) ?? [];
-  const articles = await Promise.all(pmids.map(asyncPubMedGetArticleFromPmid));
+  const settled = await Promise.allSettled(
+      pmids.map(asyncPubMedGetArticleFromPmid));
+  const articles = settled.filter(r => r.status == 'fulfilled')
+      .map(r => r.value);
+  if (pmids.length > 0 && articles.length == 0) throw settled[0].reason;
   let matches = articles.filter(art => cleanAlphanum(art.title) == normTitle);
   if (matches.length == 0) {
     matches = articles.filter(

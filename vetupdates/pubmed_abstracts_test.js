@@ -179,6 +179,8 @@ const identifyIdKindTest = () => {
 const cleanAlphanumTest = () => {
   test(cleanAlphanum('  Hello,   World! 123--456. '), 'hello world 123 456');
   test(cleanAlphanum('A/B testing: (part 1)'), 'a b testing part 1');
+  test(cleanAlphanum('Café résumé naïve über'), 'cafe resume naive uber');
+  test(cleanAlphanum('e\u0301tude'), 'etude');
   test(cleanAlphanum('---'), '');
   test(cleanAlphanum(''), '');
   test(cleanAlphanum(null), '');
