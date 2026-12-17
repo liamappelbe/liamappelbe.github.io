@@ -6,7 +6,7 @@ const kAdvancedSearchApi = kApiEndpoint + '/zpqk';
 const kSearchApi = kApiEndpoint + '/gqmo';
 const kGetIdsApi = kApiEndpoint + '/rmdl';
 const kMetadataApi = kApiEndpoint + '/meta';
-const kRetries = 10;
+const kRetries = 3;
 const kMajorTagText = 'Topics';
 const kMinorTagText = 'Subtopics';
 
@@ -118,7 +118,7 @@ async function asyncRequest(url) {
         r.send();
       });
     } catch (e) {
-      if (bail) break;
+      if (bail || i + 1 == kRetries) break;
       // Exponential backoff, with a limit, and some randomization.
       const t = Math.min(0.5 * (1 << i), 10) * (0.75 + 0.5 * Math.random());
       console.log('VETUPSEARCH', `Retrying in ${t} seconds...`, url);

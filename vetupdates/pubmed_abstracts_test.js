@@ -480,6 +480,7 @@ const {
   Cache,
   Xml,
   RequestBatcher,
+  RateLimiter,
   escapeString,
   unescapeString,
   cleanAlphanum,
@@ -918,6 +919,40 @@ const requestBatcherTest = async () => {
   test(r5[0].reason, 'batch_boom');
   test(r5[1].status, 'rejected');
   test(r5[1].reason, 'batch_boom');
+};
+
+const rateLimiterTest = async () => {
+  // Concurrent acquire() calls serialize in FIFO order and respect interval.
+  const limiter = new RateLimiter(40);
+  const order = [];
+  const times = [];
+  const start = Date.now();
+  await Promise.all([0, 1, 2, 3].map(async i => {
+    await limiter.acquire();
+    order.push(i);
+    times.push(Date.now());
+  }));
+  const elapsed = times[times.length - 1] - start;
+  test(JSON.stringify(order), JSON.stringify([0, 1, 2, 3]), 'FIFO order');
+  test(elapsed >= 100, true, `expected elapsed >= 100ms, got ${elapsed}ms`);
+  for (let i = 1; i < times.length; ++i) {
+    const gap = times[i] - times[i - 1];
+    test(gap >= 30, true, `expected gap[${i}] >= 30ms, got ${gap}ms`);
+  }
+
+  // Dynamic interval getter is evaluated lazily on each acquire().
+  let interval = 40;
+  const dynamicLimiter = new RateLimiter(() => interval);
+  await dynamicLimiter.acquire();
+  const t0 = Date.now();
+  await dynamicLimiter.acquire();
+  const t1 = Date.now();
+  test(t1 - t0 >= 30, true, `expected dynamic gap >= 30ms, got ${t1 - t0}ms`);
+  interval = 0;
+  const t2 = Date.now();
+  await dynamicLimiter.acquire();
+  const t3 = Date.now();
+  test(t3 - t2 < 30, true, `expected 0ms interval to be fast, got ${t3 - t2}ms`);
 };
 
 const xmlTest = () => {
@@ -1470,6 +1505,7 @@ const kSuiteDefs = [
       {name: 'cleanJournalNameTest', fn: cleanJournalNameTest},
       {name: 'cacheTest', fn: cacheTest},
       {name: 'requestBatcherTest', fn: requestBatcherTest},
+      {name: 'rateLimiterTest', fn: rateLimiterTest},
       {name: 'xmlTest', fn: xmlTest},
     ],
   },

@@ -223,11 +223,13 @@ async function generate() {
     const results = await checkUsed(
         await Promise.all(state.ids.map(getArticle)));
 
+    const kInvalidIdErrors = new Set(['No result', 'Bad ID (C)', 'Missing ID']);
     for (const ar of results) {
       if (ar.err != null) {
-        const msg = (ar.err == 'No matches' || ar.err == 'Multiple matches') ?
-            ar.err :
-            'Invalid ID';
+        const msg = kInvalidIdErrors.has(ar.err) ?
+            'Invalid ID' :
+            (ar.err instanceof Error && ar.err.message ?
+                ar.err.message : String(ar.err));
         addError(`${msg}: ${ar.id}`);
         console.error(ar.id, ar.err);
       } else if (ar.seen) {

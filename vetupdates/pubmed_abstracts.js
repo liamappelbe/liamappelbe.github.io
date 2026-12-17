@@ -239,6 +239,34 @@ class RequestBatcher {
   }
 }
 
+class RateLimiter {
+  constructor(minIntervalMs) {
+    this._getMinIntervalMs = typeof minIntervalMs === 'function' ?
+        minIntervalMs :
+        () => minIntervalMs;
+    this._lastTime = 0;
+    this._tail = Promise.resolve();
+  }
+
+  acquire() {
+    const turn = this._tail.then(async () => {
+      const waitMs = this._lastTime + this._getMinIntervalMs() - Date.now();
+      if (waitMs > 0) {
+        await new Promise(resolve => window.setTimeout(resolve, waitMs));
+      }
+      this._lastTime = Date.now();
+    });
+    this._tail = turn;
+    return turn;
+  }
+}
+
+const kNcbiRateLimiter = new RateLimiter(
+    () => typeof kPubMedApiSuffix === 'string' &&
+            kPubMedApiSuffix.includes('api_key=') ?
+        120 :
+        350);
+
 async function asyncRequest(url) {
   let errorCode = null;
   let errorResponse = null;
@@ -246,6 +274,7 @@ async function asyncRequest(url) {
   let error400Count = 0;
   for (let i = 0; i < kRetries; ++i) {
     try {
+      await kNcbiRateLimiter.acquire();
       return await new Promise((resolve, reject) => {
         const r = new XMLHttpRequest();
         r.type = 'text';
@@ -280,7 +309,7 @@ async function asyncRequest(url) {
       });
     } catch (e) {
       console.log(e);
-      if (bail) break;
+      if (bail || i + 1 == kRetries) break;
       // Exponential backoff, with a limit, and some randomization.
       const t = Math.min(0.5 * (1 << i), 10) * (0.75 + 0.5 * Math.random());
       console.log('PUBMED', `Retrying in ${t} seconds...`, url);
@@ -1290,6 +1319,7 @@ if (typeof (module) != 'undefined') {
     Cache,
     Xml,
     RequestBatcher,
+    RateLimiter,
     Article,
     ArticleId,
     PubMed,
