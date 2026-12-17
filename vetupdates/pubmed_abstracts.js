@@ -682,12 +682,24 @@ function parsePMCIDDate(
       date?.one('day')?.text, includeDay, fallbackDate);
 }
 
+function findPMCIDPubDates(am) {
+  const epub = am?.oneWithAttr('pub-date', [['pub-type', 'epub']]) ??
+      am?.oneWithAttr(
+          'pub-date',
+          [['publication-format', 'electronic'], ['date-type', 'pub']]);
+  const ppub = am?.oneWithAttr('pub-date', [['pub-type', 'ppub']]) ??
+      am?.oneWithAttr(
+          'pub-date', [['publication-format', 'print'], ['date-type', 'pub']]);
+  const collection =
+      am?.oneWithAttr('pub-date', [['pub-type', 'collection']]) ??
+      am?.oneWithAttr('pub-date', [['date-type', 'collection']]);
+  return {epub, ppub, collection};
+}
+
 function parsePMCIDPubDates(am) {
-  let epubDate =
-      parsePMCIDDate(am?.oneWithAttr('pub-date', [['pub-type', 'epub']]), true);
-  let pubDate = parsePMCIDDate(
-      am?.oneWithAttr('pub-date', [['pub-type', 'ppub']]), true, epubDate,
-      am?.one('issue')?.text);
+  const {epub, ppub} = findPMCIDPubDates(am);
+  let epubDate = parsePMCIDDate(epub, true);
+  let pubDate = parsePMCIDDate(ppub, true, epubDate, am?.one('issue')?.text);
   // console.log('NEW', epubDate, pubDate);
   if (pubDate == '') pubDate = epubDate;
   if (epubDate == '') epubDate = pubDate;
@@ -695,11 +707,8 @@ function parsePMCIDPubDates(am) {
 }
 
 function parsePMCIDPreprintStatus(am) {
-  let hasEpubDate = am?.oneWithAttr('pub-date', [['pub-type', 'epub']]) != null;
-  let hasPubDate = am?.oneWithAttr('pub-date', [['pub-type', 'ppub']]) != null;
-  let hasCollectionDate =
-      am?.oneWithAttr('pub-date', [['pub-type', 'collection']]) != null;
-  return hasEpubDate && !hasPubDate && !hasCollectionDate;
+  const {epub, ppub, collection} = findPMCIDPubDates(am);
+  return epub != null && ppub == null && collection == null;
 }
 
 function parsePMCIDJournalAbbr(jm) {

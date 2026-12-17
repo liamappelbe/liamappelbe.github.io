@@ -518,7 +518,6 @@ const compareText = (a, b) => {
 const articleParsingTest = async () => {
   const tests = [];
   let total = 0;
-  let preprint = 0;
   let diffDate = 0;
   let multiSect = 0;
   let sectTitle = 0;
@@ -568,7 +567,6 @@ const articleParsingTest = async () => {
         }
 
         total += 1;
-        if (artPmid.isPreprint) preprint += 1;
         if (artPmid.pubDate != artPmid.epubDate) diffDate += 1;
         if (len > 1) multiSect += 1;
         if (hasSectionTitles) sectTitle += 1;
@@ -582,7 +580,6 @@ const articleParsingTest = async () => {
     if (n == 0) poorCoverage = true;
   };
   l(total, 'articles');
-  l(preprint, 'preprint articles');
   l(diffDate, 'articles with different pub and epub dates');
   l(multiSect, 'articles with multiple abstract sections');
   l(sectTitle, 'articles with abstract section titles');
@@ -593,10 +590,38 @@ const articleParsingTest = async () => {
   }
 };
 
+const preprintTest = async () => {
+  const url =
+      `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi?db=pubmed` +
+      `&retmode=json&retmax=3` +
+      `&term=pubstatusaheadofprint+AND+pubmed+pmc[sb]&${kPubMedApiSuffix}`;
+  const resp = await fetch(url);
+  const data = await resp.json();
+  const pmids = data?.esearchresult?.idlist ?? [];
+  test(pmids.length > 0, true, 'expected ahead-of-print PMIDs');
+  let tested = 0;
+  for (const pmid of pmids) {
+    const aid = await asyncPubMedConvertId(pmid, kIdKind_PMID);
+    if (aid?.pmcid == null) continue;
+    const [artPmid, artPmcid] = await Promise.all([
+      asyncPubMedGetArticleFromPmid(aid.pmid),
+      asyncPubMedGetArticleFromPmcid(aid.pmcid),
+    ]);
+    test(artPmid?.isPreprint, true, aid, 'pmid');
+    test(artPmcid?.isPreprint, true, aid, 'pmcid');
+    test((artPmid?.epubDate ?? '') != '', true, aid, 'pmid epubDate');
+    test((artPmcid?.epubDate ?? '') != '', true, aid, 'pmcid epubDate');
+    tested += 1;
+  }
+  test(tested > 0, true, 'expected at least 1 preprint article with PMCID');
+  log(`Tested ${tested} preprint articles.`);
+};
+
 const runIntegrationTests = async () => await group('integration', async () => {
   await idConversionTest();
   await titleSearchTest();
   await articleParsingTest();
+  await preprintTest();
 });
 
 const wait = () => new Promise(resolve => window.setTimeout(resolve, 0));
