@@ -1,5 +1,479 @@
 (function() {
 
+// =============================================================================
+// Test Runner & UI
+// =============================================================================
+
+let activeTest = null;
+let suiteDefs = [];
+const registerSuites = defs => {
+  suiteDefs = defs;
+};
+
+const formatVal = v => {
+  if (typeof v === 'string') return JSON.stringify(v);
+  if (v === null || v === undefined || typeof v !== 'object') return String(v);
+  try {
+    return JSON.stringify(v);
+  } catch (_) {
+    return String(v);
+  }
+};
+
+const appendLogRow = (cls, contentEl) => {
+  if (activeTest == null) return;
+  const row = document.createElement('div');
+  row.className = 'log-row';
+  const tag = document.createElement('div');
+  tag.className = `log-tag ${cls}`;
+  row.appendChild(tag);
+  row.appendChild(contentEl);
+  activeTest.logsEl.appendChild(row);
+};
+
+const logImpl = (fn, cls, ...args) => {
+  fn(...args);
+  if (activeTest == null) return;
+  if (cls === 'warn') activeTest.warnings += 1;
+  if (cls === 'error') activeTest.failures += 1;
+  const msg = document.createElement('div');
+  msg.className = 'log-msg';
+  msg.textContent = args.map(a => typeof a === 'string' ? a : formatVal(a)).join(' ');
+  appendLogRow(cls, msg);
+};
+
+const win = (...args) => logImpl(console.log, 'win', ...args);
+const log = (...args) => logImpl(console.log, 'info', ...args);
+const warn = (...args) => logImpl(console.warn, 'warn', ...args);
+const error = (...args) => logImpl(console.error, 'error', ...args);
+
+const test = (act, exp, ...args) => {
+  if (activeTest != null) activeTest.assertions += 1;
+  if (act !== exp) {
+    console.error('Test failed. Expected', exp, 'but found', act, ...args);
+    if (activeTest == null) return;
+    activeTest.failures += 1;
+    const diff = document.createElement('div');
+    diff.className = 'log-msg assert-diff';
+
+    const makeLine = (label, valText, valCls) => {
+      const line = document.createElement('div');
+      line.className = 'assert-line';
+      const lbl = document.createElement('span');
+      lbl.className = 'assert-label';
+      lbl.textContent = label;
+      const val = document.createElement('span');
+      val.className = valCls;
+      val.textContent = valText;
+      line.appendChild(lbl);
+      line.appendChild(val);
+      return line;
+    };
+
+    diff.appendChild(makeLine('expected: ', formatVal(exp), 'assert-exp'));
+    diff.appendChild(makeLine('actual:   ', formatVal(act), 'assert-act'));
+    if (args.length > 0) {
+      const ctx = args.map(a => typeof a === 'string' ? a : formatVal(a)).join(' ');
+      diff.appendChild(makeLine('context:  ', ctx, 'assert-ctx'));
+    }
+    appendLogRow('error', diff);
+  }
+};
+
+const wait = () => new Promise(resolve => window.setTimeout(resolve, 0));
+const fmtSec = ms => `${(ms / 1000).toFixed(2)}s`;
+
+let suites = [];
+let isRunning = false;
+let runStartMs = 0;
+let runElapsedMs = 0;
+let elapsedTimer = null;
+let ui = null;
+
+const setExpanded = (entry, expanded) => {
+  entry.expanded = expanded;
+  entry.rowEl.classList.toggle('expanded', expanded);
+  entry.caretEl.textContent = expanded ? '▾' : '▸';
+};
+
+const renderTestRow = entry => {
+  entry.rowEl.classList.remove(
+      'status-wait', 'status-run', 'status-pass', 'status-fail');
+  entry.rowEl.classList.add(`status-${entry.status}`);
+
+  entry.badgeEl.className = `test-badge badge-${entry.status}`;
+  entry.badgeEl.textContent = entry.status.toUpperCase();
+
+  entry.assertionsEl.textContent =
+      entry.status === 'wait'
+          ? ''
+          : `${entry.assertions} assertion${entry.assertions === 1 ? '' : 's'}`;
+  entry.durationEl.textContent =
+      entry.durationMs == null ? '' : fmtSec(entry.durationMs);
+};
+
+const renderSuiteMeta = suite => {
+  let passed = 0;
+  let failed = 0;
+  let totalMs = 0;
+  let hasDuration = false;
+  for (const t of suite.tests) {
+    if (t.status === 'pass') passed += 1;
+    if (t.status === 'fail') failed += 1;
+    if (t.durationMs != null) {
+      totalMs += t.durationMs;
+      hasDuration = true;
+    }
+  }
+  suite.cardEl.classList.toggle('no-failures', failed === 0);
+  const parts = [`${passed}/${suite.tests.length} passed`];
+  if (failed > 0) parts.push(`${failed} failed`);
+  if (hasDuration) parts.push(fmtSec(totalMs));
+  suite.metaEl.textContent = parts.join(' | ');
+};
+
+const updateSummary = () => {
+  let total = 0;
+  let passed = 0;
+  let failed = 0;
+  let done = 0;
+  let assertions = 0;
+
+  for (const suite of suites) {
+    renderSuiteMeta(suite);
+    for (const t of suite.tests) {
+      total += 1;
+      assertions += t.assertions;
+      if (t.status === 'pass') {
+        passed += 1;
+        done += 1;
+      } else if (t.status === 'fail') {
+        failed += 1;
+        done += 1;
+      }
+    }
+  }
+
+  let overall = 'idle';
+  if (isRunning) {
+    overall = 'running';
+  } else if (failed > 0) {
+    overall = 'fail';
+  } else if (done > 0) {
+    overall = 'pass';
+  }
+
+  ui.overallStatus.className = `status-pill status-${overall}`;
+  ui.overallStatus.textContent = overall.toUpperCase();
+  ui.statPassed.textContent = `${passed}/${total} passed`;
+  ui.statFailed.textContent = `${failed} failed`;
+  ui.statFailed.className =
+      failed > 0 ? 'stat-item stat-fail' : 'stat-item stat-muted';
+  ui.statAssertions.textContent =
+      `${assertions} assertion${assertions === 1 ? '' : 's'}`;
+  ui.statElapsed.textContent = fmtSec(runElapsedMs);
+
+  const pct = total === 0 ? 0 : Math.round((done / total) * 100);
+  ui.progressFill.style.width = `${pct}%`;
+  ui.progressFill.className = 'progress-fill';
+  if (overall === 'pass') ui.progressFill.classList.add('status-pass');
+  if (overall === 'fail') ui.progressFill.classList.add('status-fail');
+
+  const showEmptyFailed = ui.toggleFailedOnly.checked && failed === 0;
+  ui.emptyFailedMsg.style.display = showEmptyFailed ? 'block' : 'none';
+};
+
+const setControlsDisabled = disabled => {
+  ui.btnRunAll.disabled = disabled;
+  ui.btnRunUnit.disabled = disabled;
+  ui.btnRunIntegration.disabled = disabled;
+  ui.btnClearCache.disabled = disabled;
+  for (const suite of suites) {
+    for (const t of suite.tests) {
+      t.runBtnEl.disabled = disabled;
+    }
+  }
+};
+
+const resetTestEntry = entry => {
+  entry.status = 'wait';
+  entry.assertions = 0;
+  entry.failures = 0;
+  entry.warnings = 0;
+  entry.durationMs = null;
+  entry.logsEl.textContent = '';
+  setExpanded(entry, false);
+  renderTestRow(entry);
+};
+
+const runSingleTest = async entry => {
+  entry.status = 'run';
+  entry.assertions = 0;
+  entry.failures = 0;
+  entry.warnings = 0;
+  entry.durationMs = null;
+  entry.logsEl.textContent = '';
+  renderTestRow(entry);
+  updateSummary();
+  await wait();
+
+  activeTest = entry;
+  const t0 = performance.now();
+  try {
+    await entry.fn();
+  } catch (e) {
+    error('Uncaught exception:', e?.stack ?? String(e));
+  }
+  entry.durationMs = performance.now() - t0;
+
+  if (entry.failures === 0) {
+    entry.status = 'pass';
+    win(`Passed (${entry.assertions} assertions, ${fmtSec(entry.durationMs)})`);
+  } else {
+    entry.status = 'fail';
+  }
+  activeTest = null;
+
+  setExpanded(entry, entry.failures > 0 || entry.warnings > 0);
+  renderTestRow(entry);
+  updateSummary();
+  await wait();
+};
+
+const withRunLock = async fn => {
+  if (isRunning) return;
+  isRunning = true;
+  setControlsDisabled(true);
+  runStartMs = performance.now();
+  runElapsedMs = 0;
+  updateSummary();
+  elapsedTimer = window.setInterval(() => {
+    runElapsedMs = performance.now() - runStartMs;
+    ui.statElapsed.textContent = fmtSec(runElapsedMs);
+  }, 100);
+  try {
+    await fn();
+  } finally {
+    window.clearInterval(elapsedTimer);
+    elapsedTimer = null;
+    runElapsedMs = performance.now() - runStartMs;
+    isRunning = false;
+    setControlsDisabled(false);
+    updateSummary();
+  }
+};
+
+const runSuites = async (targetSuites, {clearCacheFirst = false} = {}) => {
+  await withRunLock(async () => {
+    for (const suite of targetSuites) {
+      for (const entry of suite.tests) {
+        resetTestEntry(entry);
+      }
+    }
+    updateSummary();
+    await wait();
+
+    if (clearCacheFirst) {
+      console.log('Clearing cache');
+      window.localStorage.clear();
+      await wait();
+    }
+
+    for (const suite of targetSuites) {
+      if (suite.clearCacheBefore && !clearCacheFirst) {
+        console.log('Clearing cache');
+        window.localStorage.clear();
+        await wait();
+      }
+      for (const entry of suite.tests) {
+        await runSingleTest(entry);
+      }
+    }
+  });
+};
+
+const buildSuitesDom = filterSubstr => {
+  const filterLower = (filterSubstr ?? '').trim().toLowerCase();
+  ui.suitesEl.textContent = '';
+  suites = [];
+
+  if (filterLower.length > 0) {
+    ui.filterBanner.textContent = `Filter: "${filterSubstr.trim()}"`;
+    ui.filterBanner.style.display = 'block';
+  } else {
+    ui.filterBanner.style.display = 'none';
+  }
+
+  for (const def of suiteDefs) {
+    const matchedTests = def.tests.filter(
+        t => filterLower.length === 0 ||
+            t.name.toLowerCase().includes(filterLower));
+    if (matchedTests.length === 0) continue;
+
+    const cardEl = document.createElement('div');
+    cardEl.className = 'suite-card no-failures';
+    cardEl.dataset.suiteId = def.id;
+
+    const headerEl = document.createElement('div');
+    headerEl.className = 'suite-header';
+    const titleEl = document.createElement('div');
+    titleEl.className = 'suite-title';
+    titleEl.textContent = def.title;
+    const metaEl = document.createElement('div');
+    metaEl.className = 'suite-meta';
+    headerEl.appendChild(titleEl);
+    headerEl.appendChild(metaEl);
+    cardEl.appendChild(headerEl);
+
+    const testsEl = document.createElement('div');
+    testsEl.className = 'suite-tests';
+    cardEl.appendChild(testsEl);
+
+    const suiteObj = {
+      id: def.id,
+      title: def.title,
+      kind: def.kind,
+      clearCacheBefore: def.clearCacheBefore,
+      cardEl,
+      metaEl,
+      tests: [],
+    };
+
+    for (const testDef of matchedTests) {
+      const rowEl = document.createElement('div');
+      rowEl.className = 'test-row status-wait';
+
+      const testHeaderEl = document.createElement('div');
+      testHeaderEl.className = 'test-header';
+
+      const caretEl = document.createElement('span');
+      caretEl.className = 'test-caret';
+      caretEl.textContent = '▸';
+
+      const badgeEl = document.createElement('span');
+      badgeEl.className = 'test-badge badge-wait';
+      badgeEl.textContent = 'WAIT';
+
+      const nameEl = document.createElement('span');
+      nameEl.className = 'test-name';
+      nameEl.textContent = testDef.name;
+
+      const assertionsEl = document.createElement('span');
+      assertionsEl.className = 'test-assertions';
+
+      const durationEl = document.createElement('span');
+      durationEl.className = 'test-duration';
+
+      const runBtnEl = document.createElement('button');
+      runBtnEl.className = 'btn-run-one';
+      runBtnEl.title = `Run ${testDef.name}`;
+      runBtnEl.textContent = '▶';
+
+      testHeaderEl.appendChild(caretEl);
+      testHeaderEl.appendChild(badgeEl);
+      testHeaderEl.appendChild(nameEl);
+      testHeaderEl.appendChild(assertionsEl);
+      testHeaderEl.appendChild(durationEl);
+      testHeaderEl.appendChild(runBtnEl);
+
+      const logsEl = document.createElement('div');
+      logsEl.className = 'test-logs';
+
+      rowEl.appendChild(testHeaderEl);
+      rowEl.appendChild(logsEl);
+      testsEl.appendChild(rowEl);
+
+      const entry = {
+        name: testDef.name,
+        fn: testDef.fn,
+        status: 'wait',
+        assertions: 0,
+        failures: 0,
+        warnings: 0,
+        durationMs: null,
+        expanded: false,
+        rowEl,
+        caretEl,
+        badgeEl,
+        assertionsEl,
+        durationEl,
+        runBtnEl,
+        logsEl,
+      };
+
+      testHeaderEl.addEventListener('click', () => {
+        setExpanded(entry, !entry.expanded);
+      });
+      runBtnEl.addEventListener('click', e => {
+        e.stopPropagation();
+        withRunLock(() => runSingleTest(entry));
+      });
+
+      suiteObj.tests.push(entry);
+    }
+
+    suites.push(suiteObj);
+    ui.suitesEl.appendChild(cardEl);
+  }
+};
+
+const init = async () => {
+  ui = {
+    overallStatus: document.getElementById('overall-status'),
+    statPassed: document.getElementById('stat-passed'),
+    statFailed: document.getElementById('stat-failed'),
+    statAssertions: document.getElementById('stat-assertions'),
+    statElapsed: document.getElementById('stat-elapsed'),
+    progressFill: document.getElementById('progress-fill'),
+    filterBanner: document.getElementById('filter-banner'),
+    suitesEl: document.getElementById('suites'),
+    emptyFailedMsg: document.getElementById('empty-failed-msg'),
+    btnRunAll: document.getElementById('btn-run-all'),
+    btnRunUnit: document.getElementById('btn-run-unit'),
+    btnRunIntegration: document.getElementById('btn-run-integration'),
+    btnClearCache: document.getElementById('btn-clear-cache'),
+    toggleFailedOnly: document.getElementById('toggle-failed-only'),
+  };
+
+  const params = new URLSearchParams(window.location.search);
+  const filterParam = params.get('filter') ?? '';
+  buildSuitesDom(filterParam);
+  updateSummary();
+
+  ui.btnRunAll.addEventListener('click', () => {
+    runSuites(suites, {clearCacheFirst: true});
+  });
+  ui.btnRunUnit.addEventListener('click', () => {
+    runSuites(suites.filter(s => s.kind === 'unit'));
+  });
+  ui.btnRunIntegration.addEventListener('click', () => {
+    runSuites(suites.filter(s => s.kind === 'integration'));
+  });
+  ui.btnClearCache.addEventListener('click', () => {
+    if (isRunning) return;
+    console.log('Clearing cache');
+    window.localStorage.clear();
+  });
+  ui.toggleFailedOnly.addEventListener('change', () => {
+    ui.suitesEl.classList.toggle('failed-only', ui.toggleFailedOnly.checked);
+    updateSummary();
+  });
+
+  if (params.has('unit')) {
+    await runSuites(suites.filter(s => s.kind === 'unit'));
+  } else if (params.has('integration')) {
+    await runSuites(suites.filter(s => s.kind === 'integration'));
+  } else {
+    await runSuites(suites, {clearCacheFirst: true});
+  }
+};
+
+window.addEventListener('load', init);
+
+// =============================================================================
+// Tests
+// =============================================================================
+
 console.log(module);
 const {
   kLink,
@@ -22,49 +496,6 @@ const {
   asyncGetFilledArticleId,
   asyncPubMedSearchTitle,
 } = module.exports;
-
-let domLog = null;
-const logImpl = (fn, cls, ...args) => {
-  const row = document.createElement('div');
-  row.classList.add('log-row');
-  const tag = document.createElement('div');
-  tag.classList.add('log-tag');
-  tag.classList.add(cls);
-  row.appendChild(tag);
-  const msg = document.createElement('div');
-  msg.classList.add('log-msg');
-  msg.innerText = args.join(' ');
-  row.appendChild(msg);
-  domLog.appendChild(row);
-  fn(...args);
-};
-
-const win = (...args) => logImpl(console.log, 'win', ...args);
-const log = (...args) => logImpl(console.log, 'info', ...args);
-const warn = (...args) => logImpl(console.warn, 'warn', ...args);
-const error = (...args) => logImpl(console.error, 'error', ...args);
-
-let allPassed = true;
-const test = (act, exp, ...args) => {
-  if (act !== exp) {
-    allPassed = false;
-    error('Test failed. Expected', exp, 'but found', act, '\t\t\t', ...args);
-  }
-};
-
-const group = async (name, fn) => {
-  allPassed = true;
-
-  const t = performance.now();
-  await fn();
-  const dt = performance.now() - t;
-
-  if (allPassed) {
-    win(`All ${name} tests passed :) (${(dt / 1000).toFixed(2)} sec)`);
-  } else {
-    error(`Some ${name} tests failed :(`);
-  }
-};
 
 const stringEscapingTest = () => {
   // Basics.
@@ -286,15 +717,6 @@ const cleanJournalNameTest = () => {
   test(cleanJournalName(''), '');
   test(cleanJournalName(null), '');
 };
-
-const runUnitTests = async () => await group('unit', () => {
-  stringEscapingTest();
-  articleSerializationTest();
-  identifyIdKindTest();
-  esummaryJsonToArticleIdsTest();
-  cleanAlphanumTest();
-  cleanJournalNameTest();
-});
 
 const allArticleIds = [
   // new ArticleId('20137004', '7167204', '10.1111/j.1748-5827.2009.00820.x'),
@@ -678,39 +1100,44 @@ const recentArticlesTest = async () => {
   log(`Tested ${tested} recent articles.`);
 };
 
-const runIntegrationTests = async () => await group('integration', async () => {
-  await idConversionTest();
-  await titleSearchTest();
-  await articleParsingTest();
-  await preprintTest();
-  await recentArticlesTest();
-});
+const kIntegrationTests = [
+  {name: 'idConversionTest', fn: idConversionTest},
+  {name: 'titleSearchTest', fn: titleSearchTest},
+  {name: 'articleParsingTest', fn: articleParsingTest},
+  {name: 'preprintTest', fn: preprintTest},
+  {name: 'recentArticlesTest', fn: recentArticlesTest},
+];
 
-const wait = () => new Promise(resolve => window.setTimeout(resolve, 0));
+const kSuiteDefs = [
+  {
+    id: 'unit-pubmed',
+    title: 'Unit Tests (pubmed_abstracts.js)',
+    kind: 'unit',
+    clearCacheBefore: false,
+    tests: [
+      {name: 'stringEscapingTest', fn: stringEscapingTest},
+      {name: 'articleSerializationTest', fn: articleSerializationTest},
+      {name: 'identifyIdKindTest', fn: identifyIdKindTest},
+      {name: 'esummaryJsonToArticleIdsTest', fn: esummaryJsonToArticleIdsTest},
+      {name: 'cleanAlphanumTest', fn: cleanAlphanumTest},
+      {name: 'cleanJournalNameTest', fn: cleanJournalNameTest},
+    ],
+  },
+  {
+    id: 'integration-uncached',
+    title: 'Integration Tests (Uncached)',
+    kind: 'integration',
+    clearCacheBefore: true,
+    tests: kIntegrationTests,
+  },
+  {
+    id: 'integration-cached',
+    title: 'Integration Tests (Cached)',
+    kind: 'integration',
+    clearCacheBefore: false,
+    tests: kIntegrationTests,
+  },
+];
 
-const runAllTests = async () => {
-  domLog = document.getElementById('log');
-
-  log('Clearing cache');
-  await wait();
-  window.localStorage.clear();
-  await wait();
-
-  log('Running unit tests');
-  await wait();
-  await runUnitTests();
-  await wait();
-
-  log('Running integration tests');
-  await wait();
-  await runIntegrationTests();
-  await wait();
-
-  log('Running integration tests again, with caching');
-  await wait();
-  await runIntegrationTests();
-  await wait();
-};
-
-window.addEventListener('load', runAllTests);
+registerSuites(kSuiteDefs);
 })();

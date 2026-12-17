@@ -55,22 +55,289 @@ a {
 #wrap {
   display: flex;
   flex-direction: column;
-  padding: 0 16px;
+  gap: 16px;
+  padding: 0 16px 32px;
+  max-width: 1100px;
+  margin: 0 auto;
+  box-sizing: border-box;
   color: #f5f5f5;
   font-family: monospace;
-  font-size: 16px;
+  font-size: 14px;
 }
-#log {
+#summary-bar {
+  background-color: #2c2c2c;
+  border: 1px solid #424242;
+  border-radius: 6px;
+  padding: 12px 16px;
   display: flex;
   flex-direction: column;
+  gap: 10px;
+}
+.summary-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.summary-stats {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+}
+.status-pill {
+  display: inline-block;
+  padding: 3px 10px;
+  border-radius: 4px;
+  font-weight: bold;
+  font-size: 13px;
+  letter-spacing: 0.5px;
+  background-color: #424242;
+  color: #f5f5f5;
+}
+.status-pill.status-idle {
+  background-color: #424242;
+  color: #f5f5f5;
+}
+.status-pill.status-running {
+  background-color: #ffc107;
+  color: #212121;
+}
+.status-pill.status-pass {
+  background-color: #8bc34a;
+  color: #212121;
+}
+.status-pill.status-fail {
+  background-color: #f44336;
+  color: #f5f5f5;
+}
+.stat-item {
+  color: #f5f5f5;
+}
+.stat-item.stat-pass {
+  color: #8bc34a;
+}
+.stat-item.stat-fail {
+  color: #f44336;
+}
+.stat-item.stat-muted {
+  color: #bdbdbd;
+}
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+button.ctrl-btn {
+  background-color: #212121;
+  color: #ffc107;
+  border: 1px solid #424242;
+  border-radius: 4px;
+  padding: 5px 12px;
+  font-family: monospace;
+  font-size: 13px;
+  cursor: pointer;
+}
+button.ctrl-btn:hover:not(:disabled) {
+  border-color: #ffc107;
+  background-color: #333333;
+}
+button.ctrl-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.toggle-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border: 1px solid #424242;
+  border-radius: 4px;
+  background-color: #212121;
+  color: #f5f5f5;
+  font-size: 13px;
+  cursor: pointer;
+  user-select: none;
+}
+.toggle-label input {
+  accent-color: #ff5722;
+  cursor: pointer;
+  margin: 0;
+}
+.progress-track {
+  width: 100%;
+  height: 4px;
+  background-color: #212121;
+  border-radius: 2px;
+  overflow: hidden;
+}
+.progress-fill {
+  height: 100%;
+  width: 0%;
+  background-color: #ffc107;
+  transition: width 0.12s ease-out;
+}
+.progress-fill.status-pass {
+  background-color: #8bc34a;
+}
+.progress-fill.status-fail {
+  background-color: #f44336;
+}
+#filter-banner {
+  display: none;
+  font-size: 13px;
+  color: #ffc107;
+}
+#suites {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.suite-card {
+  background-color: #2c2c2c;
+  border: 1px solid #424242;
+  border-radius: 6px;
+  overflow: hidden;
+}
+.suite-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  background-color: #333333;
+  border-bottom: 1px solid #424242;
+}
+.suite-title {
+  color: #ff5722;
+  font-weight: bold;
+  font-size: 15px;
+}
+.suite-meta {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 13px;
+  color: #bdbdbd;
+}
+.suite-tests {
+  display: flex;
+  flex-direction: column;
+}
+.test-row {
+  border-bottom: 1px solid #424242;
+}
+.test-row:last-child {
+  border-bottom: none;
+}
+.test-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px;
+  cursor: pointer;
+  user-select: none;
+}
+.test-header:hover {
+  background-color: #333333;
+}
+.test-caret {
+  color: #bdbdbd;
+  width: 12px;
+  flex-shrink: 0;
+  text-align: center;
+}
+.test-badge {
+  display: inline-block;
+  min-width: 44px;
+  text-align: center;
+  padding: 2px 6px;
+  border-radius: 3px;
+  font-weight: bold;
+  font-size: 12px;
+  flex-shrink: 0;
+}
+.test-badge.badge-wait {
+  background-color: #424242;
+  color: #bdbdbd;
+}
+.test-badge.badge-run {
+  background-color: #ffc107;
+  color: #212121;
+}
+.test-badge.badge-pass {
+  background-color: #8bc34a;
+  color: #212121;
+}
+.test-badge.badge-fail {
+  background-color: #f44336;
+  color: #f5f5f5;
+}
+.test-name {
+  flex-grow: 1;
+  color: #f5f5f5;
+  overflow-wrap: anywhere;
+}
+.test-assertions {
+  color: #bdbdbd;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.test-duration {
+  color: #bdbdbd;
+  font-size: 13px;
+  min-width: 52px;
+  text-align: right;
+  white-space: nowrap;
+}
+.btn-run-one {
+  background-color: #212121;
+  color: #ffc107;
+  border: 1px solid #424242;
+  border-radius: 3px;
+  padding: 2px 7px;
+  font-family: monospace;
+  font-size: 12px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.btn-run-one:hover:not(:disabled) {
+  border-color: #ffc107;
+  background-color: #383838;
+}
+.btn-run-one:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.test-logs {
+  display: none;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 14px 10px 36px;
+  background-color: #212121;
+  border-top: 1px solid #424242;
+  font-size: 13px;
+}
+.test-row.expanded .test-logs {
+  display: flex;
+}
+.log-empty {
+  color: #9e9e9e;
+  font-style: italic;
 }
 .log-row {
   display: flex;
   flex-direction: row;
+  align-items: flex-start;
   width: 100%;
+  gap: 8px;
 }
 .log-tag {
-  width: 100px;
+  width: 78px;
+  flex-shrink: 0;
+  font-weight: bold;
 }
 .error::before {
   content: "ERROR:";
@@ -90,8 +357,45 @@ a {
 }
 .log-msg {
   flex-grow: 1;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
-
+.assert-diff {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.assert-line {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.assert-label {
+  color: #bdbdbd;
+}
+.assert-exp {
+  color: #8bc34a;
+}
+.assert-act {
+  color: #f44336;
+}
+.assert-ctx {
+  color: #ffc107;
+}
+#suites.failed-only .test-row:not(.status-fail) {
+  display: none;
+}
+#suites.failed-only .suite-card.no-failures {
+  display: none;
+}
+#empty-failed-msg {
+  display: none;
+  text-align: center;
+  color: #8bc34a;
+  padding: 20px;
+  background-color: #2c2c2c;
+  border: 1px solid #424242;
+  border-radius: 6px;
+}
 </style>
 </head>
 <body>
@@ -100,8 +404,33 @@ a {
   <h1>PubMed Abstracts Test</h1>
 </div>
 <div id="wrap">
-  <div id="log">
+  <div id="summary-bar">
+    <div class="summary-top">
+      <div class="summary-stats">
+        <span id="overall-status" class="status-pill status-idle">IDLE</span>
+        <span id="stat-passed" class="stat-item stat-pass">0/0 passed</span>
+        <span id="stat-failed" class="stat-item">0 failed</span>
+        <span id="stat-assertions" class="stat-item stat-muted">0 assertions</span>
+        <span id="stat-elapsed" class="stat-item stat-muted">0.00s</span>
+      </div>
+      <div class="controls">
+        <button id="btn-run-all" class="ctrl-btn">Run All</button>
+        <button id="btn-run-unit" class="ctrl-btn">Unit Only</button>
+        <button id="btn-run-integration" class="ctrl-btn">Integration Only</button>
+        <button id="btn-clear-cache" class="ctrl-btn">Clear Cache</button>
+        <label class="toggle-label">
+          <input id="toggle-failed-only" type="checkbox">
+          Failed Only
+        </label>
+      </div>
+    </div>
+    <div id="filter-banner"></div>
+    <div class="progress-track">
+      <div id="progress-fill" class="progress-fill"></div>
+    </div>
   </div>
+  <div id="suites"></div>
+  <div id="empty-failed-msg">No failed tests.</div>
 </div>
 </body>
 </html>
