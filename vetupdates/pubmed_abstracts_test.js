@@ -278,9 +278,11 @@ const allArticleIds = [
   new ArticleId('32851047', '7427442', '10.3389/fvets.2020.00487'),
   new ArticleId('30102417', '7166581', '10.1111/jsap.12911'),
   new ArticleId('29560359', '5845710', '10.3389/fvets.2018.00043'),
-  new ArticleId('30071148', null, null),
+  new ArticleId('30071148', null, '10.1111/vec.12749'),
+  new ArticleId('35066488', null, '10.2460/ajvr.21.02.0030'),
+  new ArticleId('999999999999', null, null),
   new ArticleId(null, '123456789', null),
-  new ArticleId(null, null, '10.2460/ajvr.21.02.0030'),
+  new ArticleId(null, null, '10.9999/nonexistent.doi.12345'),
 ];
 
 const idConversionTest = async () => {

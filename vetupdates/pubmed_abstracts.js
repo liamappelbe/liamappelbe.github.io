@@ -4,8 +4,11 @@ const kApis = {
   efetchPmid: 'efetch.fcgi?db=pubmed&retmode=xml',
   efetchPmcid: 'efetch.fcgi?db=pmc&retmode=xml',
   esearchTitle: 'esearch.fcgi?db=pubmed&retmode=xml&field=title',
+  esummaryPmid: 'esummary.fcgi?db=pubmed&retmode=json',
+  esummaryPmcid: 'esummary.fcgi?db=pmc&retmode=json',
+  esearchDoiPmid: 'esearch.fcgi?db=pubmed&retmode=json',
+  esearchDoiPmcid: 'esearch.fcgi?db=pmc&retmode=json',
 };
-const kIdConvUrl = 'https://www.ncbi.nlm.nih.gov/pmc/utils/idconv/v1.0/';
 const kRetries = 3;
 const kLink = 'https://pubmed.ncbi.nlm.nih.gov/';
 const kBatchDelay = 300;
@@ -294,11 +297,6 @@ async function asyncRequest(url) {
 async function asyncPubMedRequest(api, ids) {
   return await asyncRequest(
       `${kBaseUrl}/${api}&id=${ids.join(',')}&${kPubMedApiSuffix}`);
-}
-
-async function asyncPubMedIdConv(ids) {
-  return await asyncRequest(
-      `${kIdConvUrl}?ids=${ids.join(',')}&${kPubMedApiSuffix}`);
 }
 
 function invertMap(m) {
@@ -748,7 +746,11 @@ function pmcidXmlToArticle(data) {
       journalMeta?.one('journal-title-group')?.one('journal-title')?.text);
   const journalAbbr = parsePMCIDJournalAbbr(journalMeta);
   const am = article?.one('article-meta');
-  const id = am?.oneWithAttr('article-id', [['pub-id-type', 'pmc']])?.text;
+  const rawId =
+      am?.oneWithAttr('article-id', [['pub-id-type', 'pmc']])?.text ??
+      am?.oneWithAttr('article-id', [['pub-id-type', 'pmcid']])?.text;
+  const id =
+      rawId == null ? null : maybeStripPrefix(rawId.toLowerCase(), 'pmc');
   const doi = am?.oneWithAttr('article-id', [
                   ['pub-id-type', 'doi']
                 ])?.text?.toLowerCase();
@@ -788,11 +790,44 @@ class ArticleId {
   prefixedPmcid() { return this.pmcid == null ? null : 'PMC' + this.pmcid; }
 }
 
-function xmlToMapOfArticleIds(data) {
+function esummaryJsonToArticleIds(jsonStr) {
+  const data = JSON.parse(jsonStr);
+  const result = data?.result;
+  const uids = result?.uids ?? [];
+  const aids = [];
+  for (const uid of uids) {
+    const rec = result[uid];
+    if (rec == null || rec.error != null || !Array.isArray(rec.articleids)) {
+      continue;
+    }
+    let pmid = null;
+    let pmcid = null;
+    let doi = null;
+    for (const entry of rec.articleids) {
+      const val = entry?.value;
+      if (val == null || val == '') continue;
+      if (entry.idtype == 'pubmed' || entry.idtype == 'pmid') {
+        pmid = val;
+      } else if (entry.idtype == 'pmc') {
+        pmcid = val;
+      } else if (
+          entry.idtype == 'pmcid' && pmcid == null &&
+          val.toLowerCase().match(kRegexPmcid)) {
+        pmcid = val;
+      } else if (entry.idtype == 'doi') {
+        doi = val;
+      }
+    }
+    aids.push(new ArticleId(pmid, pmcid, doi));
+  }
+  return aids;
+}
+
+function esummaryJsonToMap(jsonStr, keyFn) {
   const m = new Map();
-  for (const r of data.all('record')) {
-    const rid = r.attr('requested-id').toLowerCase();
-    m.set(rid, new ArticleId(r.attr('pmid'), r.attr('pmcid'), r.attr('doi')));
+  for (const aid of esummaryJsonToArticleIds(jsonStr)) {
+    const key = keyFn(aid);
+    if (key != null) m.set(key, aid);
   }
   return m;
 }
@@ -836,20 +871,51 @@ function asyncPubMedGetArticleFromPmcid(id) {
   return cacheAndBatch(asyncPubMedGetArticleFromPmcid_Batcher, id);
 }
 
-function makeConvBatcher() {
-  return new RequestBatcher(
-      asyncPubMedIdConv, response => xmlToMapOfArticleIds(Xml.parse(response)));
+async function asyncPubMedSearchDoiBatch(esearchApi, esummaryApi, dois) {
+  const term = dois.map(d => `"${d}"[doi]`).join(' OR ');
+  const retmax = Math.max(dois.length * 2, 100);
+  const searchJson = await asyncRequest(
+      `${kBaseUrl}/${esearchApi}&retmax=${retmax}&term=${
+          encodeURIComponent(term)}&${kPubMedApiSuffix}`);
+  const idlist = JSON.parse(searchJson)?.esearchresult?.idlist ?? [];
+  if (idlist.length == 0) return new Map();
+  const summaryJson = await asyncPubMedRequest(esummaryApi, idlist);
+  return esummaryJsonToMap(summaryJson, aid => aid.doi);
 }
-const asyncPubMedConvertIds_Batchers =
-    [makeConvBatcher(), null, makeConvBatcher()];
+
+async function asyncPubMedConvertDoiBatch(dois) {
+  const results = await asyncPubMedSearchDoiBatch(
+      kApis.esearchDoiPmid, kApis.esummaryPmid, dois);
+  const missing = dois.filter(d => !results.has(d));
+  if (missing.length > 0) {
+    const pmcResults = await asyncPubMedSearchDoiBatch(
+        kApis.esearchDoiPmcid, kApis.esummaryPmcid, missing);
+    for (const [k, v] of pmcResults) {
+      if (!results.has(k)) results.set(k, v);
+    }
+  }
+  return results;
+}
+
+const asyncPubMedConvertIds_Batchers = [
+  // kIdKind_DOI
+  new RequestBatcher(asyncPubMedConvertDoiBatch, r => r),
+  // kIdKind_PMID
+  new RequestBatcher(
+      ids => asyncPubMedRequest(kApis.esummaryPmid, ids),
+      response => esummaryJsonToMap(response, aid => aid.pmid)),
+  // kIdKind_PMCID
+  new RequestBatcher(
+      ids => asyncPubMedRequest(
+          kApis.esummaryPmcid, ids.map(id => maybeStripPrefix(id, 'pmc'))),
+      response => esummaryJsonToMap(
+          response, aid => aid.pmcid == null ? null : 'pmc' + aid.pmcid)),
+];
 function asyncPubMedConvertId(id) {
   id = id.toLowerCase();
   const idKind = identifyIdKind(id);
   if (idKind == null) return Promise.reject('Bad ID (C)');
-  const batcher = asyncPubMedConvertIds_Batchers[idKind];
-  // TODO: Remove this when pubmed's idconv API is back.
-  if (batcher == null) return Promise.resolve(new ArticleId(id, null, null));
-  return batcher.get(id);
+  return asyncPubMedConvertIds_Batchers[idKind].get(id);
 }
 
 function asyncGetFilledArticleId(aid) {
