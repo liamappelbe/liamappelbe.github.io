@@ -1288,6 +1288,8 @@ if (typeof (module) != 'undefined') {
     asyncPubMedConvertId,
     asyncGetFilledArticleId,
     asyncPubMedSearchTitle,
+    esummaryJsonToArticleIds,
+    esummaryJsonToMap,
     identifyIdKind,
     invertMap,
     escapeString,

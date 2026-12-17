@@ -9,13 +9,17 @@ const {
   Article,
   ArticleId,
   deserializeArticle,
+  esummaryJsonToArticleIds,
+  esummaryJsonToMap,
   identifyIdKind,
   kIdKind_PMID,
   kIdKind_PMCID,
   kIdKind_DOI,
   asyncPubMedGetArticleFromPmid,
   asyncPubMedGetArticleFromPmcid,
+  asyncPubMedConvertId,
   asyncGetFilledArticleId,
+  asyncPubMedSearchTitle,
 } = module.exports;
 
 let domLog = null;
@@ -170,10 +174,96 @@ const identifyIdKindTest = () => {
   test(identifyIdKind('pmc1234'), kIdKind_PMCID);
   test(identifyIdKind('123/456'), kIdKind_DOI);
   test(identifyIdKind('abc/def'), kIdKind_DOI);
+  test(identifyIdKind('https://doi.org/10.1111/jvim.12364'), kIdKind_DOI);
   test(identifyIdKind('asdlkjf'), null);
   test(identifyIdKind('9283\\2033'), null);
   test(identifyIdKind('12.34'), null);
   test(identifyIdKind('some title with a / in it'), null);
+  test(identifyIdKind(''), null);
+  test(identifyIdKind('PMC'), null);
+  test(identifyIdKind('123abc'), null);
+};
+
+const esummaryJsonToArticleIdsTest = () => {
+  const checkAid = (act, pmid, pmcid, doi) => {
+    test(act.pmid, pmid);
+    test(act.pmcid, pmcid);
+    test(act.doi, doi);
+  };
+
+  // PubMed esummary shape: 'pmc' takes precedence, malformed 'pmcid' ignored.
+  const pubmedJson = JSON.stringify({
+    result: {
+      uids: ['111', '222'],
+      '111': {
+        articleids: [
+          {idtype: 'pubmed', value: '111'},
+          {idtype: 'pmc', value: 'PMC12345'},
+          {idtype: 'pmcid', value: 'pmc-id: PMC12345;'},
+          {idtype: 'doi', value: '10.1000/ABC'},
+        ],
+      },
+      '222': {
+        articleids: [
+          {idtype: 'pubmed', value: '222'},
+          {idtype: 'pmcid', value: 'pmc-id: PMC99999;'},
+          {idtype: 'doi', value: ''},
+        ],
+      },
+    },
+  });
+  const pubmedAids = esummaryJsonToArticleIds(pubmedJson);
+  test(pubmedAids.length, 2);
+  checkAid(pubmedAids[0], '111', '12345', '10.1000/abc');
+  checkAid(pubmedAids[1], '222', null, null);
+
+  // PMC esummary shape: 'pmid', bare 'pmcid', 'doi'.
+  const pmcJson = JSON.stringify({
+    result: {
+      uids: ['12345'],
+      '12345': {
+        articleids: [
+          {idtype: 'pmid', value: '111'},
+          {idtype: 'pmcid', value: 'PMC12345'},
+          {idtype: 'doi', value: 'https://doi.org/10.1000/XYZ'},
+        ],
+      },
+    },
+  });
+  const pmcAids = esummaryJsonToArticleIds(pmcJson);
+  test(pmcAids.length, 1);
+  checkAid(pmcAids[0], '111', '12345', '10.1000/xyz');
+
+  // Errors, missing articleids, empty/null values, missing result/uids.
+  const edgeJson = JSON.stringify({
+    result: {
+      uids: ['1', '2', '3', '4'],
+      '1': {error: 'cannot get document summary'},
+      '2': {},
+      '3': {
+        articleids: [
+          {idtype: 'pubmed', value: ''},
+          {idtype: 'pmc', value: null},
+          {idtype: 'doi', value: '10.1000/only-doi'},
+        ],
+      },
+    },
+  });
+  const edgeAids = esummaryJsonToArticleIds(edgeJson);
+  test(edgeAids.length, 1);
+  checkAid(edgeAids[0], null, null, '10.1000/only-doi');
+  test(esummaryJsonToArticleIds('{}').length, 0);
+  test(esummaryJsonToArticleIds(JSON.stringify({result: {uids: []}})).length,
+       0);
+
+  // esummaryJsonToMap keying and null-key skipping.
+  const byPmcid = esummaryJsonToMap(pubmedJson, aid => aid.pmcid);
+  test(byPmcid.size, 1);
+  test(byPmcid.has('12345'), true);
+  checkAid(byPmcid.get('12345'), '111', '12345', '10.1000/abc');
+  const byPmid = esummaryJsonToMap(pubmedJson, aid => aid.pmid);
+  test(byPmid.size, 2);
+  test(byPmid.get('222').pmcid, null);
 };
 
 const cleanAlphanumTest = () => {
@@ -190,6 +280,7 @@ const runUnitTests = async () => await group('unit', () => {
   stringEscapingTest();
   articleSerializationTest();
   identifyIdKindTest();
+  esummaryJsonToArticleIdsTest();
   cleanAlphanumTest();
 });
 
@@ -301,7 +392,85 @@ const idConversionTest = async () => {
     if (aid.pmcid != null) subtest(new ArticleId(null, aid.pmcid, null), aid);
     if (aid.doi != null) subtest(new ArticleId(null, null, aid.doi), aid);
   }
+  tests.push((async () => {
+    let err = null;
+    try {
+      await asyncPubMedConvertId('not an id');
+    } catch (e) {
+      err = e;
+    }
+    test(err, 'Bad ID (C)');
+  })());
+  tests.push((async () => {
+    const aid = await asyncPubMedConvertId('PMC9205826');
+    test(aid.pmid, '35513707');
+    test(aid.pmcid, '9205826');
+    test(aid.doi, '10.1007/s00134-022-06698-x');
+  })());
+  tests.push((async () => {
+    const aid = await asyncPubMedConvertId('10.1007/S00134-022-06698-X');
+    test(aid.pmid, '35513707');
+    test(aid.pmcid, '9205826');
+    test(aid.doi, '10.1007/s00134-022-06698-x');
+  })());
   await Promise.all(tests);
+};
+
+const titleSearchTest = async () => {
+  const expectPmid = async (title, expPmid) => {
+    let art = null;
+    try {
+      art = await asyncPubMedSearchTitle(title);
+    } catch (e) {
+      test(e, `PMID ${expPmid}`, 'title:', title);
+      return;
+    }
+    test(art.id, expPmid, 'title:', title);
+  };
+  const expectError = async (title, expErr) => {
+    let err = null;
+    try {
+      const art = await asyncPubMedSearchTitle(title);
+      err = `unexpected match ${art.id}`;
+    } catch (e) {
+      err = e;
+    }
+    test(err, expErr, 'title:', title);
+  };
+
+  // Exact match with altered casing and punctuation, plus Boolean operator.
+  await expectPmid(
+      'The Right-to-Try Does Not Apply to Brain Death', '43026399');
+  await expectPmid(
+      'THE RIGHT TO TRY DOES NOT APPLY TO BRAIN DEATH!', '43026399');
+
+  // Diacritics.
+  await expectPmid(
+      'Guillain-Barré syndrome for the nonneurologist', '42971744');
+  await expectPmid(
+      'guillain barre syndrome for the nonneurologist', '42971744');
+
+  // Unique substring fallback (Pass 2).
+  await expectPmid('Right-to-Try Does Not Apply to Brain', '43026399');
+
+  // Empty, punctuation-only, Boolean-only.
+  await expectError('', 'No matches');
+  await expectError('---', 'No matches');
+  await expectError('and or not', 'No matches');
+
+  // Nonexistent title.
+  await expectError(
+      'zzxqjv nonexistent veterinary title 987654321', 'No matches');
+
+  // Broad / ambiguous title.
+  await expectError('Oxygen therapy', 'Multiple matches');
+
+  // Co-published exact-title duplicate (Pass 1 Multiple matches).
+  await expectError(
+      'Rapid Endovascular Hemorrhage Control in Trauma: Joint Position ' +
+          'Statement from the American College of Surgeons Committee on ' +
+          'Trauma and the Society of Interventional Radiology',
+      'Multiple matches');
 };
 
 const kCharReplace = [
@@ -426,6 +595,7 @@ const articleParsingTest = async () => {
 
 const runIntegrationTests = async () => await group('integration', async () => {
   await idConversionTest();
+  await titleSearchTest();
   await articleParsingTest();
 });
 
